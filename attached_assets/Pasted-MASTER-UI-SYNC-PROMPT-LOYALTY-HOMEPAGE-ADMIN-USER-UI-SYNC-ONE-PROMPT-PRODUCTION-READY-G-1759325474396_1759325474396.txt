@@ -1,0 +1,137 @@
+MASTER UI + SYNC PROMPT — “LOYALTY HOMEPAGE: ADMIN ↔ USER UI SYNC (ONE-PROMPT, PRODUCTION READY)”
+
+Goal: Build a production-ready, mobile-first web app where the Admin Console and Customer Homepage stay visually polished, real-time synchronized, and fully accessible.
+This prompt is strictly about UI, realtime Firestore sync, animations, and frontend flows — assume all backend functions and Firestore schema exist as per the MASTER BUILD PROMPT.
+
+Requirements
+Tech stack
+
+React + TypeScript (TSX)
+
+TailwindCSS + CSS variables
+
+Framer Motion for animations (respect prefers-reduced-motion)
+
+Firebase (Auth, Firestore, Functions)
+
+Playwright for E2E tests of UI flows
+
+Core Focus Areas
+
+Realtime Admin ↔ User Sync
+
+Use onSnapshot everywhere for Firestore subscriptions.
+
+Changes in Admin Designer (template toggle, task update, hero media, news/events/ads, loyalty settings) must reflect on the Customer Homepage within ≤3 seconds.
+
+Live progress sync: when staff/admin add points/stamps, customer’s homepage progress animates instantly.
+
+Modal events (e.g., reward issued) must show up for the user in real time without refresh.
+
+Customer Homepage UX
+
+Header: Outlet logo/name, live dot, hamburger (with Admin login link).
+
+Hero area: Carousel of image/video/ads (admin-managed).
+
+Task list: top 3–5 daily/weekly tasks with action buttons (Complete CTA → animated success toast).
+
+Progress UI: stamp grid, journey map, or points ring (depending on template).
+
+Rewards wallet: redeemable rewards, redeem button (with loading/disabled/success states).
+
+Footer: contact, privacy, preferences.
+
+All buttons: accessible, clear focus rings, keyboard support, loading states.
+
+Admin Console UX
+
+Template Designer:
+
+5 templates selectable.
+
+Toggles for News, Events, Ads, Video, Tasks.
+
+Live Preview pane that updates in real time as toggles/content are edited.
+
+Publish button: calls adminPublish Cloud Function (with async button contract).
+
+Dashboard:
+
+KPIs (Total Members, Active, Rewards, Redemption Rate).
+
+Customer Search → Quick Action (Add Stamp, Add Points, Issue Reward).
+
+Rewards Page: list all rewards with status + manual issue.
+
+Settings: outlet info, accent color, logo, timezone.
+
+Every action = live sync to Firestore and reflected in customer homepage ≤3s.
+
+UI Behaviors & Animation
+
+Standard useAsyncButton hook:
+
+Confirm optional → isLoading spinner → disabled state → success toast → error message (retry option).
+
+Progress updates:
+
+Stamp node fills with bounce.
+
+Points ring fills smoothly.
+
+Reward modal slides in with confetti animation (or minimal animation if reduced-motion).
+
+Content updates:
+
+Hero carousel cross-fades.
+
+Tasks animate in/out when added/removed.
+
+Accessibility
+
+WCAG AA color contrast.
+
+All focusable elements have focus rings.
+
+Toasts and modals use aria-live regions.
+
+Keyboard navigation works on all CTAs.
+
+Animations respect prefers-reduced-motion.
+
+Tests (UI Focus)
+
+E2E (Playwright):
+
+Admin changes template toggle → Customer homepage updates within 3s.
+
+Admin edits hero media → Customer carousel updates live.
+
+Staff issues stamp → Customer progress animates, reward modal shows if threshold reached.
+
+Customer redeems reward → UI updates and disables button.
+
+All primary buttons tested for loading → success → error fallback.
+
+Snapshot tests for UI states (loading, success, error).
+
+Accessibility tests (axe-core).
+
+Deliverables
+
+React + TS frontend code with complete Admin + Customer UIs.
+
+Reusable useAsyncButton hook and useRealtimeDoc hook for Firestore.
+
+Framer Motion animation variants for progress, modals, hero area.
+
+Unit tests for hooks/components.
+
+E2E tests verifying realtime Admin ↔ Customer sync.
+
+README: how to run locally, deploy, test sync flows.
+
+Final Instruction (copy/paste to builder)
+
+Build a mobile-first loyalty homepage web app (React + TypeScript + Tailwind + Framer Motion) with polished UI, realtime Admin ↔ Customer sync via Firestore onSnapshot, and fully accessible flows. Implement the Customer Homepage (hero, tasks, progress, rewards, footer) and the Admin Console (template designer with live preview, dashboard, quick actions, rewards page, settings). Every Admin action must reflect on Customer Homepage within ≤3s with smooth animations. All buttons must follow async contract (loading/disabled/success/error) and pass accessibility checks. Deliver production-ready UI code, reusable hooks, unit + E2E tests, and deploy docs.
