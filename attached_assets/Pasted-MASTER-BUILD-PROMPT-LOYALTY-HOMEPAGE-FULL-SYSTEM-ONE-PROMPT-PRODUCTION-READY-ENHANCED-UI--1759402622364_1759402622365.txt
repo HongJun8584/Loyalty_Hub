@@ -1,0 +1,322 @@
+MASTER BUILD PROMPT — “LOYALTY HOMEPAGE: FULL SYSTEM (ONE-PROMPT, PRODUCTION READY) — ENHANCED UI & IMMEDIATE SYNC”
+
+COPY / PASTE THIS VERBATIM into your builder/contract.
+
+Project summary (one line)
+Build a mobile-first React + TypeScript (TSX) web app + Firebase backend that converts paper stamp cards into a gamified loyalty homepage for customers and a Linktree-style Admin Designer; supports only stamps, points, daily/weekly tasks, and redeem. Staff manually awards stamps/points; admin can issue instant rewards. Admin designs sync immediately to the user page.
+
+Mandatory client Firebase config (use exactly, put in src/lib/firebase.ts)
+// src/lib/firebase.ts
+import { initializeApp } from "firebase/app";
+import { getAnalytics } from "firebase/analytics";
+import { getAuth } from "firebase/auth";
+import { getFirestore } from "firebase/firestore";
+import { getFunctions } from "firebase/functions";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyB1z8qdCVpJF7nbVPdpsRwujb-IchMFUmg",
+  authDomain: "membership-system-f388e.firebaseapp.com",
+  projectId: "membership-system-f388e",
+  storageBucket: "membership-system-f388e.firebasestorage.app",
+  messagingSenderId: "562270483838",
+  appId: "1:562270483838:web:840232f52564f150fdaf2f",
+  measurementId: "G-WRQYNNCVK7"
+};
+
+export const firebaseApp = initializeApp(firebaseConfig);
+export const analytics = getAnalytics(firebaseApp);
+export const auth = getAuth(firebaseApp);
+export const db = getFirestore(firebaseApp);
+export const functions = getFunctions(firebaseApp);
+
+
+Note: apiKey on client is allowed. Secure the project with strict Firestore rules and server-side validations.
+
+Non-negotiable rules — read & implement exactly
+
+NO LANDING PAGE DESIGN — the app must not include a marketing landing. The first user-visible route is the signup flow (mobile-first).
+
+SIGNUP-FIRST: /card (or app root) MUST show sign-up (Full Name + Phone input + consent). Phone must accept every country and be validated/stored in E.164 (use libphonenumber-js or react-phone-number-input).
+
+REMEMBER SIGNUP: After successful sign-up create users/{userId} and customer_profile/{userId} with joined: true. On subsequent logins, do not show signup again if customer_profile.joined === true. Server-side truth takes precedence; client reads customer_profile.joined to decide UI.
+
+NO DEMO DATA IN PRODUCTION. Repo must include scripts/check-no-demo.js that fails CI on banned strings (DEMO, TEST, 0108, DEMO01, TEST01, ABC123, etc.). scripts/seed-demo.sh allowed only when ALLOW_DEMO_SEED=true.
+
+CLIENT READS ONLY: Clients may read outlets, templates, content, tasks, and their customer_loyalty. Clients must not write to customer_loyalty, rewards, modalEvents, or audit. All critical writes must go through Cloud Functions (Admin SDK).
+
+LIVE REALTIME SYNC (≤3s): Admin Designer edits, toggles, and all admin/staff actions must sync to subscribed customer pages via Firestore onSnapshot and be visible within 1–3 seconds. This includes every Admin button action — must reflect immediately on the user page.
+
+ALL UI BUTTONS WORK: Every interactive button in both Admin and User pages must implement the useAsyncButton contract: confirm (optional) → set isLoading → disable → call Cloud Function → show success toast (aria-live) and updated state OR friendly error with retry. Keyboard accessible, focus rings, respects prefers-reduced-motion.
+
+CLOUD FUNCTIONS ONLY FOR WRITES: Implement and use server-side Cloud Functions for all loyalty writes (createUser, staffAction, taskComplete, redeemReward, adminPublish, plus utilities). Functions must validate input, check roles, enforce rate limits, write audit logs, and run transactional updates (create rewards + modalEvents atomically).
+
+Atomic modalEvents: When issuing rewards, Cloud Functions must create modalEvents/{userId} inside the same transaction as loyalty state update so client shows reward modal atomically.
+
+Accessibility & motion: All components must respect prefers-reduced-motion and meet WCAG AA contrast.
+
+Required Firestore schema (explicit)
+
+outlets/{outletId}
+{ name, logoUrl, accentColor, timezone, templateId, templateConfig, loyaltySettings:{ stampsRequired:number, consumeOnRedeem:boolean, welcomeBonus:{stamps,points} } }
+
+templates/{templateId} (5 predefined)
+
+content/{outletId} { news:[], events:[], ads:[], videos:[] }
+
+tasks/{outletId}/{taskId} { title, description, actionType:view|click|watch|share, reward:{type:'points'|'stamps', amount}, frequency:daily|weekly|once, cooldownHours }
+
+users/{userId} { id, firstName, phoneE164, token, createdAt }
+
+customer_profile/{userId} { joined, onboardingSeen, preferences:{promos}, notes:[] }
+
+customer_loyalty/{userId} { userId, outletId, points:number, stamps:{campaignId:number}, rewards:[rewardId], lastActivity }
+
+rewards/{rewardId} { id,userId,title,details,issuedAt,redeemable,redeemedAt,issuedBy }
+
+modalEvents/{userId} { type:'rewardIssued'|'instantReward', rewardId, ts } (ephemeral)
+
+tasks_completed/{userId}/{taskId} { lastCompletedAt }
+
+audit/{id} { actorId,action,details,before,after,ts }
+
+Clients may READ outlets, templates, content, tasks and their own customer_profile and customer_loyalty. ONLY Cloud Functions write to sensitive collections.
+
+Five templates (must ship)
+
+Classic Progress — stamp grid + points bar.
+Toggles: Tasks ✅, News ❌, Events ❌, Ads ❌, Video ❌
+
+Journey Map — gamified map nodes (stamps).
+Toggles: Tasks ✅, News ❌, Events ✅, Ads ❌, Video ❌
+
+Hero Grid — hero media + grid of tasks & promos.
+Toggles: Tasks ✅, News ✅, Events ✅, Ads ✅, Video ✅
+
+Event Focus — events/news center stage + compact loyalty.
+Toggles: Tasks ✅, News ✅, Events ✅, Ads ❌, Video ✅
+
+Wallet Card — digital membership card + compact progress.
+Toggles: Tasks ✅, News ❌, Events ✅, Ads ✅, Video ❌
+
+Admin Designer UI requirement: must visually resemble Linktree: a simple stacked-CTA design — editable list of button/blocks representing hero links, tasks, promos, and quick toggles. Inline edit, reorder, toggle visibility. Live preview to the right (or below on mobile) that mirrors the customer homepage instantly.
+
+Exact user homepage content (implement UI exactly as below)
+
+Customer homepage must be mobile-first and show:
+
+Your Progress
+6/10 stamps
+350 points
+
+Daily Tasks (top 3–5) with badges, rewards, frequency and Complete CTA:
+
+Share on social media — daily
+Share our latest promotion on your favorite social platform
++50 points — Complete
+
+Watch our video — once
+Learn about our new product line
++1 stamps — Complete
+
+View today's special — daily
+Check out our daily special offer
++25 points — Complete
+Include "View All" link.
+
+Your Rewards (list with status)
+
+Free Coffee — Available
+Enjoy a complimentary coffee of your choice! — Issued 2 days ago — Redeem
+
+10% Off Next Purchase — Redeemed
+Get 10% discount on your next order — Redeemed 5 days ago
+
+All these components must be interactive, fully wired to backend functions (taskComplete, redeemReward), show loading/spinner during calls, success toast, and accessible error messages.
+
+Admin Designer, Dashboard & Quick Actions (Linktree-like UI)
+
+Admin Designer (Linktree look):
+
+Stacked list of buttons/blocks that represent hero links, tasks, promos.
+
+Inline edit label, icon, action type, target content.
+
+Toggle visibility per button.
+
+Live Preview pane that mirrors customer homepage.
+
+Publish (adminPublish CF) — batched write, atomic.
+
+Admin Dashboard widgets (display exact KPI layout):
+
+Total Members
+1,234
++12% (change indicator)
+
+Rewards Issued
+456
++8%
+
+Stamps Issued
+3,890
++15%
+
+Redemption Rate
+78%
++5%
+
+Quick Actions:
+
+Search by token | phoneE164 | name (debounced).
+
+Customer Token input (placeholder: Enter token (e.g., ABC123)).
+
+Action dropdown: addStamp, addPoints, issueInstantReward.
+
+Execute Action button calls staffAction CF.
+
+All Quick Actions must be logged to audit and produce modalEvents for the customer if reward issued.
+
+Rewards Section (Admin):
+
+Latest issued rewards list with status and who it was issued to:
+
+Free Coffee — Issued to ABC123 • 2 days ago — Active
+
+10% Off — Issued to XYZ789 • 1 week ago — Redeemed
+
+Admin can issue reward from Designer/Dashboard; issuing must call staffAction/issueReward CF and immediately appear in user UI.
+
+Cloud Functions (TypeScript) — required endpoints (callable or authenticated HTTPS)
+
+createUser({ name, phoneE164 }) — create users, customer_profile, customer_loyalty, apply welcome bonus, create token, write audit; return { userId, token }.
+
+staffAction({ token, action, amount?, rewardDetails? }) — staff/admin only; actions: addStamp, addPoints, issueInstantReward. Transactional updates, reward issuance, modalEvents, audit, return updated loyalty + reward info.
+
+taskComplete({ userToken, taskId, clientEventToken?, lat?, lng? }) — validate frequency/cooldown, transactional award, write tasks_completed, modalEvents (if reward), audit, return updated loyalty.
+
+redeemReward({ userToken, rewardId }) — validate redeemable, transactionally mark redeemedAt and optionally consume points/stamps, audit, return updated loyalty.
+
+adminPublish({ outletId, templateJson, tasks[], content[] }) — admin only; batched writes for outlets, tasks, content. Return success.
+
+generateToken() utility.
+
+exportCsv({ type }) — admin-only CSV export endpoint (stream).
+
+Optional: undoAction({ actionId }) within 5 minutes.
+
+All functions must:
+
+Enforce strict server-side validation.
+
+Check user/role via admin claims or server-side RBAC.
+
+Write audit/{id} for any critical change.
+
+Create modalEvents in same transaction as loyalty/reward issuance.
+
+Firestore Security Rules
+
+outlets/* read: public. write: request.auth.token.admin == true.
+
+templates/*, content/*, tasks/* read: public. write: admin only.
+
+users/* create: via createUser function OR authenticated owner. read: owner only.
+
+customer_profile/* read: owner only. write: server-only.
+
+customer_loyalty/* read: owner only. write: server-only (Cloud Functions only).
+
+rewards/*, modalEvents/*, audit/* write: server-only.
+
+Include comprehensive rule tests that assert forbidden client writes fail.
+
+UI behavior contract (everywhere)
+
+Implement a reusable useAsyncButton hook pattern:
+
+Clears errors.
+
+Optional confirmation modal.
+
+Sets isLoading = true, disables control, shows spinner.
+
+Calls Cloud Function with timeout and 1 retry.
+
+On success: show success toast (aria-live), update UI with returned state.
+
+On failure: show human-friendly error, isLoading=false, allow retry.
+
+Keyboard accessible and focusable.
+
+Tests & CI
+
+scripts/check-no-demo.js — fail CI if banned strings found.
+
+Unit tests (Jest) for: task engine server logic (frequency/cooldown), reward issuance, transactional integrity (mock Firestore).
+
+E2E (Playwright): required scenarios
+
+Signup with +1, +44, +60 phone prefixes → token stored and homepage loads.
+
+Admin publish template/content → customer homepage updates ≤3s.
+
+Staff add stamp → progress updates and reward modal appears on threshold.
+
+Task complete → award applied; UI updates.
+
+Redeem flow works: UI updates/redeem toggles.
+
+All primary buttons show loading → success → error fallback.
+
+CI (GitHub Actions): lint → check-no-demo → unit tests → build → E2E (Playwright).
+
+Include accessibility checks (axe) in CI.
+
+Deliverables (what to send back)
+
+Full git repo runnable locally: npm install && npm run dev.
+
+src/lib/firebase.ts (exact config above).
+
+Frontend: React + TypeScript TSX (Tailwind + Framer Motion), Admin Linktree-style Designer, Customer homepage, all components and hooks.
+
+Cloud Functions (TypeScript) implementing endpoints above.
+
+Firestore security rules + indexes.
+
+scripts/check-no-demo.js and scripts/seed-demo.sh (requires ALLOW_DEMO_SEED=true).
+
+CI GitHub Actions workflow.
+
+README with: dev setup, Firebase deploy steps (Hosting + Functions), service account instructions, env variables, how to create admin (via CF), how to enable dev seed/PIN toggles, removal steps before production.
+
+API docs / OpenAPI or Postman collection for functions.
+
+Acceptance test results (E2E run logs).
+
+Firestore rule tests demonstrating client writes are rejected to protected paths.
+
+Acceptance criteria (must pass before merge)
+
+App builds and runs locally: npm install && npm run dev.
+
+Signup flow (E.164) creates users and customer_loyalty; no demo data present.
+
+Admin Designer (Linktree-like) can pick template and toggle features and Publish — customer homepage reflects changes live ≤3s.
+
+Staff Quick Action addStamp/addPoints updates customer_loyalty transactionally and triggers reward + modalEvents.
+
+taskComplete awards configured points/stamps and respects cooldown/frequency.
+
+redeemReward marks redeemed and consumes points/stamps per settings.
+
+All critical buttons show loading/disabled/success/error states and are keyboard accessible.
+
+Firestore rules prevent direct client writes to sensitive collections.
+
+CI passes including check-no-demo.
+
+Final instruction (paste into builder)
+
+Build a mobile-first, production-ready loyalty homepage web app (React + TypeScript) using the exact Firebase client config above. No landing page — signup-first. Phone input must fit every country (E.164). Remember user signup state so signup never pops again after joined===true. Implement only stamps, points, daily/weekly tasks, and redeem. Staff manually award stamps/points; admin can issue instant rewards. Provide a Linktree-style Admin Designer with inline editing and live preview; every admin button and action must sync immediately to user pages via Firestore onSnapshot (≤3s). All critical writes go through Cloud Functions (createUser, staffAction, taskComplete, redeemReward, adminPublish). No demo data in production; enforce with check-no-demo and seed rules. All UI buttons must implement async/disabled/loading/success/error and be keyboard accessible. Deliver runnable repo, Cloud Functions, Firestore rules, CI, tests, and full deploy/docs. Patientless — make it production ready.

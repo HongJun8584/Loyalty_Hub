@@ -1,26 +1,28 @@
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import { Gift, Eye, MousePointer, Video, Share2 } from "lucide-react";
+import { Gift, Eye, MousePointer, Video, Share2, ExternalLink } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
+import type { ActionType, Frequency, RewardType } from "@shared/types";
 
 interface TaskCardProps {
   title: string;
   description: string;
-  rewardType: "points" | "stamps";
+  rewardType: RewardType;
   rewardAmount: number;
-  actionType: "view" | "click" | "watch" | "share";
-  frequency: "daily" | "weekly" | "once";
+  actionType: ActionType;
+  frequency: Frequency;
   onComplete?: () => void;
   className?: string;
 }
 
-const actionIcons = {
+const actionIcons: Record<ActionType, any> = {
   view: Eye,
   click: MousePointer,
   watch: Video,
   share: Share2,
+  open: ExternalLink,
 };
 
 export default function TaskCard({

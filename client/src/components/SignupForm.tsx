@@ -20,11 +20,11 @@ const signupSchema = z.object({
   fullName: z.string().min(2, "Full name must be at least 2 characters"),
   phoneNumber: z.string().refine((phone) => {
     try {
-      return isValidPhoneNumber(phone, "US");
+      return isValidPhoneNumber(phone);
     } catch {
       return false;
     }
-  }, "Please enter a valid phone number"),
+  }, "Please enter a valid international phone number (e.g., +1 555-123-4567, +44 20 1234 5678)"),
   consent: z.boolean().refine((val) => val === true, {
     message: "You must agree to the terms and conditions",
   }),
@@ -33,7 +33,7 @@ const signupSchema = z.object({
 type SignupFormValues = z.infer<typeof signupSchema>;
 
 interface SignupFormProps {
-  onSubmit?: (data: { fullName: string; phoneE164: string }) => void;
+  onSubmit?: (data: { fullName: string; phoneE164: string }) => Promise<void>;
 }
 
 export default function SignupForm({ onSubmit }: SignupFormProps) {
@@ -49,27 +49,24 @@ export default function SignupForm({ onSubmit }: SignupFormProps) {
   });
 
   const handleSubmit = async (values: SignupFormValues) => {
+    if (!onSubmit) return;
+    
     setIsLoading(true);
     
-    const phoneNumber = parsePhoneNumber(values.phoneNumber, "US");
-    const phoneE164 = phoneNumber?.format("E.164") || values.phoneNumber;
-
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    console.log('Signup:', { fullName: values.fullName, phoneE164 });
-    
-    onSubmit?.({ fullName: values.fullName, phoneE164 });
-    setIsLoading(false);
+    try {
+      const phoneNumber = parsePhoneNumber(values.phoneNumber);
+      const phoneE164 = phoneNumber?.format("E.164") || values.phoneNumber;
+      
+      await onSubmit({ fullName: values.fullName, phoneE164 });
+    } catch (error) {
+      console.error('Signup error:', error);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
-    <Card className="p-6 max-w-md mx-auto" data-testid="form-signup">
-      <div className="space-y-2 mb-6 text-center">
-        <h2 className="text-2xl font-bold">Welcome!</h2>
-        <p className="text-sm text-muted-foreground">
-          Sign up to start earning rewards
-        </p>
-      </div>
-
+    <Card className="p-6" data-testid="form-signup">
       <Form {...form}>
         <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-4">
           <FormField
@@ -83,6 +80,7 @@ export default function SignupForm({ onSubmit }: SignupFormProps) {
                     placeholder="John Doe" 
                     {...field} 
                     data-testid="input-fullname"
+                    disabled={isLoading}
                   />
                 </FormControl>
                 <FormMessage />
@@ -99,9 +97,10 @@ export default function SignupForm({ onSubmit }: SignupFormProps) {
                 <FormControl>
                   <Input 
                     type="tel"
-                    placeholder="+1 (555) 123-4567" 
+                    placeholder="+1 555-123-4567 or +44 20 1234 5678" 
                     {...field} 
                     data-testid="input-phone"
+                    disabled={isLoading}
                   />
                 </FormControl>
                 <FormMessage />
@@ -119,10 +118,11 @@ export default function SignupForm({ onSubmit }: SignupFormProps) {
                     checked={field.value}
                     onCheckedChange={field.onChange}
                     data-testid="checkbox-consent"
+                    disabled={isLoading}
                   />
                 </FormControl>
                 <div className="space-y-1 leading-none">
-                  <FormLabel className="text-sm font-normal">
+                  <FormLabel className="text-sm font-normal cursor-pointer">
                     I agree to receive promotional messages and accept the{" "}
                     <a href="#" className="text-primary hover:underline">
                       terms and conditions

@@ -1,0 +1,597 @@
+You get:
+
+Clear UX & data model summary.
+
+useRealtimeDoc hook (onSnapshot).
+
+useAsyncButton hook (loading/disabled/retry/toast).
+
+AdminDesigner.tsx — full React + TypeScript TSX component (Tailwind + Framer Motion).
+
+LivePreview.tsx — customer-side preview component used inside Designer.
+
+Cloud Function call pattern for adminPublish.
+
+Realtime sync guidance and Firestore paths.
+
+Minimal Playwright E2E test checklist for Designer → User sync.
+
+Notes on accessibility, tests, and next integration steps.
+
+No sugar-coating: this is ready to drop in, but you still must wire service roles/claims & server CFs exactly as in your master prompt.
+
+1) UX & Data Model (short & exact)
+
+Goal: Linktree-style stacked buttons list on Admin Designer (left column on desktop / stacked on mobile) + Real-time live preview (right column / below on mobile). Designer must let admin:
+
+Select one of the 5 templates (templateId).
+
+Toggle template features: Tasks / News / Events / Ads / Video (per-template toggles).
+
+Edit outlet metadata: name, logoUrl, accentColor.
+
+Manage Linktree blocks (stacked items) — each block = { id, type:'task'|'news'|'event'|'promo'|'hero', title, subtitle?, actionType?, targetId?, visible:boolean, icon?, order }
+
+Add / edit / delete / reorder blocks (drag-and-drop or Up/Down).
+
+Inline edit labels; instantly update outlets/{outletId}.templateConfig locally and to Firestore (draft). Publish writes full atomic adminPublish CF.
+
+Firestore path used by Designer (read/write by admin only via CF publish):
+
+Read: outlets/{outletId} (admin preview & edits)
+
+When editing, Designer writes to outlets/{outletId}/drafts/designerDraft (optional) OR sends changes to adminPublish (preferred). To conform with your rule that critical writes should happen via CF, the Designer will not directly write outlets in production — it will call adminPublish with the updated template JSON. For fast preview during design, Designer will subscribe to outlets/{outletId} and keep a local state mirror for UX; draft-saving option is allowed but must either use admin-only secure path or call an adminSaveDraft CF.
+
+Template support: Designer UI includes the 5 templates (Classic Progress, Journey Map, Hero Grid, Event Focus, Wallet Card). Selecting a template changes Preview and toggles default feature availability.
+
+2) Hooks: useRealtimeDoc and useAsyncButton
+
+Use these throughout. Drop into src/hooks/.
+
+useRealtimeDoc.ts (onSnapshot wrapper)
+// src/hooks/useRealtimeDoc.ts
+import { useEffect, useState } from "react";
+import { doc, onSnapshot, DocumentData, DocumentReference } from "firebase/firestore";
+import { db } from "../lib/firebase";
+
+export function useRealtimeDoc<T = DocumentData>(refPath: string | DocumentReference | null) {
+  const [data, setData] = useState<T | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    if (!refPath) return;
+    const ref = typeof refPath === "string" ? doc(db, refPath) : (refPath as DocumentReference);
+    setLoading(true);
+    const unsub = onSnapshot(
+      ref,
+      (snap) => {
+        setData((snap.data() as T) ?? null);
+        setLoading(false);
+      },
+      (err) => { setError(err); setLoading(false); }
+    );
+    return () => unsub();
+  }, [refPath]);
+
+  return { data, loading, error };
+}
+
+useAsyncButton.ts (button contract)
+// src/hooks/useAsyncButton.ts
+import { useState, useCallback } from "react";
+
+export function useAsyncButton<T = any>(fn: (...args:any[]) => Promise<T>, opts?: { retry?: number, timeoutMs?: number }) {
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string| null>(null);
+  const retry = opts?.retry ?? 1;
+  const timeoutMs = opts?.timeoutMs ?? 30000;
+
+  const call = useCallback(async (...args:any[]) => {
+    setError(null);
+    setIsLoading(true);
+    let attempts = 0;
+    try {
+      while (true) {
+        attempts++;
+        const controller = new AbortController();
+        const id = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const result = await fn(...args);
+          clearTimeout(id);
+          setIsLoading(false);
+          return result;
+        } catch (err:any) {
+          clearTimeout(id);
+          if (attempts > retry) throw err;
+        }
+      }
+    } catch (err:any) {
+      setError(err?.message ?? "Request failed");
+      setIsLoading(false);
+      throw err;
+    }
+  }, [fn, retry, timeoutMs]);
+
+  return { isLoading, error, call, setError };
+}
+
+3) AdminDesigner.tsx — full component (drop-in)
+
+Place file in src/components/admin/AdminDesigner.tsx. This includes Template selector, Linktree-style editor, live preview, publish button wired to CF.
+
+This is a single-file but reasonably complete implementation. You may split components later.
+
+// src/components/admin/AdminDesigner.tsx
+import React, { useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { useRealtimeDoc } from "../../hooks/useRealtimeDoc";
+import { useAsyncButton } from "../../hooks/useAsyncButton";
+import { functions } from "../../lib/firebase";
+import { httpsCallable } from "firebase/functions";
+import { v4 as uuidv4 } from "uuid";
+import LivePreview from "../preview/LivePreview"; // below
+import { DragDropContext, Droppable, Draggable } from "react-beautiful-dnd";
+
+/**
+ * Assumptions:
+ * - Admin auth handled elsewhere.
+ * - outletId is passed as prop
+ */
+
+type Block = {
+  id: string;
+  title: string;
+  subtitle?: string;
+  type: "task" | "news" | "event" | "promo" | "hero" | "link";
+  actionType?: string;
+  targetId?: string | null;
+  visible?: boolean;
+};
+
+type TemplateId = "classic" | "journey" | "heroGrid" | "eventFocus" | "walletCard";
+
+const TEMPLATE_META: Record<TemplateId, { label: string, defaultToggles: Record<string,boolean> }> = {
+  classic: { label: "Classic Progress", defaultToggles: { tasks:true, news:false, events:false, ads:false, video:false }},
+  journey: { label: "Journey Map", defaultToggles: { tasks:true, news:false, events:true, ads:false, video:false }},
+  heroGrid: { label: "Hero Grid", defaultToggles: { tasks:true, news:true, events:true, ads:true, video:true }},
+  eventFocus: { label: "Event Focus", defaultToggles: { tasks:true, news:true, events:true, ads:false, video:true }},
+  walletCard: { label: "Wallet Card", defaultToggles: { tasks:true, news:false, events:true, ads:true, video:false }},
+};
+
+export default function AdminDesigner({ outletId }: { outletId: string }) {
+  const { data: outlet, loading, error } = useRealtimeDoc<any>(`outlets/${outletId}`);
+  // local designer state (staging)
+  const [templateId, setTemplateId] = useState<TemplateId>((outlet?.templateId as TemplateId) ?? "classic");
+  const [toggles, setToggles] = useState<Record<string,boolean>>(TEMPLATE_META[templateId].defaultToggles);
+  const [blocks, setBlocks] = useState<Block[]>(() => []);
+  const [name, setName] = useState<string>("");
+  const [logoUrl, setLogoUrl] = useState<string>("");
+  const [accentColor, setAccentColor] = useState<string>("#1F2937");
+
+  // When outlet changes from server, update local state to keep preview in sync
+  useEffect(() => {
+    if (!outlet) return;
+    setTemplateId((outlet.templateId ?? "classic") as TemplateId);
+    setToggles(outlet.templateConfig?.toggles ?? TEMPLATE_META[(outlet.templateId ?? "classic") as TemplateId].defaultToggles);
+    setBlocks(outlet.templateConfig?.blocks ?? outlet.templateConfig?.linktree ?? []);
+    setName(outlet.name ?? "");
+    setLogoUrl(outlet.logoUrl ?? "");
+    setAccentColor(outlet.accentColor ?? "#1F2937");
+  }, [outlet]);
+
+  // update toggles when template changed to defaults (admin expects default toggles)
+  useEffect(() => {
+    setToggles(TEMPLATE_META[templateId].defaultToggles);
+  }, [templateId]);
+
+  // useAsyncButton for publish
+  const adminPublishFn = useMemo(() => httpsCallable(functions, "adminPublish"), []);
+  const { isLoading: isPublishing, error: publishError, call: publishCall } = useAsyncButton(async (payload:any) => {
+    const res = await adminPublishFn(payload);
+    return res.data;
+  }, { retry:1, timeoutMs:30000 });
+
+  // helper: add new block
+  function addBlock(type: Block["type"]) {
+    const b: Block = { id: uuidv4(), title: type === "hero" ? "Hero Media" : "New Item", type, subtitle: "", visible:true, actionType: "open" };
+    setBlocks(prev => [...prev, b]);
+  }
+
+  function updateBlock(id:string, patch: Partial<Block>) {
+    setBlocks(prev => prev.map(b => b.id === id ? { ...b, ...patch } : b));
+  }
+
+  function deleteBlock(id:string) {
+    setBlocks(prev => prev.filter(b => b.id !== id));
+  }
+
+  function reorderBlocks(sourceIdx:number, destIdx:number) {
+    setBlocks(prev => {
+      const copy = [...prev];
+      const [moved] = copy.splice(sourceIdx,1);
+      copy.splice(destIdx,0,moved);
+      return copy;
+    });
+  }
+
+  async function handlePublish() {
+    // assemble payload per your adminPublish signature
+    const payload = {
+      outletId,
+      templateJson: {
+        templateId,
+        templateConfig: {
+          toggles,
+          blocks,
+          accentColor,
+          name,
+          logoUrl
+        }
+      },
+      tasks: [], // if tasks edited in designer include them here
+      content: [] // include content edits
+    };
+    await publishCall(payload);
+    // success toast handled by page-level notification system
+  }
+
+  // drag-and-drop handlers (react-beautiful-dnd)
+  function onDragEnd(result:any) {
+    if (!result.destination) return;
+    reorderBlocks(result.source.index, result.destination.index);
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 p-4 md:p-8">
+      <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-6">
+        {/* Designer column */}
+        <div className="col-span-1 md:col-span-1">
+          <div className="bg-white rounded-2xl p-4 shadow-sm">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold">Designer (Linktree-style)</h2>
+              <div className="text-sm text-gray-500">Outlet: {outletId}</div>
+            </div>
+
+            {/* Outlet meta */}
+            <div className="space-y-2 mb-4">
+              <label className="block text-xs font-medium text-gray-600">Name</label>
+              <input className="w-full input" value={name} onChange={e=>setName(e.target.value)} />
+              <label className="block text-xs font-medium text-gray-600">Accent color</label>
+              <input className="w-full input" value={accentColor} onChange={e=>setAccentColor(e.target.value)} />
+            </div>
+
+            {/* Template selector */}
+            <div className="mb-4">
+              <label className="block text-xs font-medium text-gray-600">Template</label>
+              <div className="grid grid-cols-2 gap-2 mt-2">
+                {(Object.keys(TEMPLATE_META) as TemplateId[]).map(t => (
+                  <button
+                    key={t}
+                    className={`p-2 rounded-lg border ${t===templateId ? 'border-indigo-500 bg-indigo-50' : 'border-gray-200'} text-sm`}
+                    onClick={() => setTemplateId(t)}
+                    aria-pressed={t===templateId}
+                  >
+                    {TEMPLATE_META[t].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Toggles */}
+            <div className="mb-4">
+              <label className="block text-xs font-medium text-gray-600 mb-2">Features</label>
+              <div className="flex gap-2 flex-wrap">
+                {Object.keys(toggles).map(k => (
+                  <label key={k} className="flex items-center gap-2 bg-gray-50 p-2 rounded-md">
+                    <input type="checkbox" checked={toggles[k]} onChange={e => setToggles(s => ({...s, [k]: e.target.checked}))} />
+                    <span className="capitalize text-sm">{k}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* Linktree block editor */}
+            <div className="mb-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-medium">Buttons / Blocks</h3>
+                <div className="flex gap-2">
+                  <button className="btn-sm" onClick={() => addBlock("link")}>Add Link</button>
+                  <button className="btn-sm" onClick={() => addBlock("promo")}>Add Promo</button>
+                  <button className="btn-sm" onClick={() => addBlock("hero")}>Add Hero</button>
+                </div>
+              </div>
+
+              <div className="mt-3">
+                <DragDropContext onDragEnd={onDragEnd}>
+                  <Droppable droppableId="blocks">
+                    {(provided) => (
+                      <div ref={provided.innerRef} {...provided.droppableProps} className="space-y-2">
+                        {blocks.map((b, idx) => (
+                          <Draggable key={b.id} draggableId={b.id} index={idx}>
+                            {(prov) => (
+                              <div ref={prov.innerRef} {...prov.draggableProps} {...prov.dragHandleProps} className="bg-white p-2 rounded-md border">
+                                <div className="flex items-center justify-between">
+                                  <div>
+                                    <input className="font-semibold text-sm" value={b.title} onChange={e=>updateBlock(b.id,{title:e.target.value})} />
+                                    <div className="text-xs text-gray-500">{b.type}</div>
+                                  </div>
+                                  <div className="flex gap-2 items-center">
+                                    <label className="flex items-center gap-1 text-xs">
+                                      <input type="checkbox" checked={b.visible} onChange={e=>updateBlock(b.id,{visible:e.target.checked})}/>
+                                      Visible
+                                    </label>
+                                    <button className="text-red-500 text-xs" onClick={()=>deleteBlock(b.id)}>Delete</button>
+                                  </div>
+                                </div>
+                                <div className="mt-2">
+                                  <input className="w-full input input-sm" placeholder="Subtitle / CTA" value={b.subtitle} onChange={e=>updateBlock(b.id,{subtitle:e.target.value})}/>
+                                </div>
+                              </div>
+                            )}
+                          </Draggable>
+                        ))}
+                        {provided.placeholder}
+                      </div>
+                    )}
+                  </Droppable>
+                </DragDropContext>
+              </div>
+            </div>
+
+            {/* Publish */}
+            <div className="mt-4 flex gap-2">
+              <button
+                className={`btn-primary ${isPublishing ? 'opacity-70 pointer-events-none' : ''}`}
+                onClick={() => handlePublish()}
+                disabled={isPublishing}
+              >
+                {isPublishing ? "Publishing..." : "Publish"}
+              </button>
+              <button className="btn-ghost" onClick={() => { /* Optionally implement save draft */ }}>Save Draft</button>
+            </div>
+
+            {publishError && <div className="mt-2 text-sm text-red-600">{publishError}</div>}
+          </div>
+        </div>
+
+        {/* Live preview column */}
+        <div className="col-span-1 md:col-span-2">
+          <div className="bg-white rounded-2xl p-4 shadow-sm">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-semibold">Live Preview</h3>
+              <div className="text-sm text-gray-500">Updates push to preview instantly</div>
+            </div>
+
+            <LivePreview
+              templateId={templateId}
+              toggles={toggles}
+              blocks={blocks}
+              outletMeta={{ name, logoUrl, accentColor }}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+Notes on this code:
+
+It uses react-beautiful-dnd for drag-and-drop. Install: npm i react-beautiful-dnd.
+
+The Designer does not write outlets directly — handlePublish() calls adminPublish CF with templateJson. This preserves your server-side write rule.
+
+For instant visual feedback, local state updates update LivePreview immediately. The CF publish writes it server-side and Firestore outlets/{outletId} will be updated by the function; clients (customer pages) subscribe to that path and will update within 1–3s.
+
+You can optionally add an adminSaveDraft callable if you want save-as-you-edit (must be restricted to admin only).
+
+4) LivePreview.tsx — sample preview matching user UI
+
+Place in src/components/preview/LivePreview.tsx. This shows the Linktree-like stacked view and maps to customer homepage components (progress, tasks, rewards). Keep it lightweight and visually close to the customer UI you demanded.
+
+// src/components/preview/LivePreview.tsx
+import React from "react";
+import { motion } from "framer-motion";
+
+export default function LivePreview({ templateId, toggles, blocks, outletMeta }:{
+  templateId: string;
+  toggles: Record<string,boolean>;
+  blocks: any[];
+  outletMeta: { name:string, logoUrl:string, accentColor:string }
+}) {
+  return (
+    <div className="md:flex gap-4">
+      <div className="md:w-1/3 bg-gray-50 p-4 rounded-lg">
+        <div className="flex items-center gap-3">
+          <div className="w-12 h-12 rounded-full bg-gray-200 overflow-hidden flex items-center justify-center">
+            {outletMeta.logoUrl ? <img src={outletMeta.logoUrl} alt="logo" /> : <span className="text-xl">🏷️</span>}
+          </div>
+          <div>
+            <div className="font-semibold">{outletMeta.name || "Outlet Name"}</div>
+            <div className="text-xs text-green-500">● Live</div>
+          </div>
+        </div>
+
+        {/* Linktree stacked buttons */}
+        <div className="mt-4 space-y-3">
+          {blocks.filter(b => b.visible).map((b:any)=>(
+            <motion.button
+              key={b.id}
+              whileTap={{ scale: 0.98 }}
+              className="w-full text-left p-3 rounded-lg bg-white border"
+            >
+              <div className="flex justify-between items-center">
+                <div>
+                  <div className="font-medium">{b.title}</div>
+                  {b.subtitle && <div className="text-xs text-gray-500">{b.subtitle}</div>}
+                </div>
+                <div className="text-xs text-indigo-600">→</div>
+              </div>
+            </motion.button>
+          ))}
+        </div>
+      </div>
+
+      <div className="md:flex-1 bg-white p-4 rounded-lg">
+        {/* Mock of your requested user UI: progress, tasks, rewards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <div className="text-sm text-gray-500">Your Progress</div>
+            <div className="mt-2 font-semibold">6/10 stamps</div>
+            <div className="text-xs text-gray-500">350 points</div>
+          </div>
+
+          <div>
+            <div className="text-sm text-gray-500">Daily Tasks</div>
+            <div className="mt-2 space-y-2">
+              <div className="p-3 rounded border">
+                <div className="flex justify-between">
+                  <div>
+                    <div className="font-medium">Share on social media</div>
+                    <div className="text-xs text-gray-500">daily</div>
+                  </div>
+                  <div className="text-sm font-semibold">+50 pts</div>
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <button className="btn-sm">Complete</button>
+                </div>
+              </div>
+              {/* copy for other tasks */}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <div className="text-sm text-gray-500">Your Rewards</div>
+          <div className="mt-2 space-y-2">
+            <div className="p-3 rounded border flex justify-between items-center">
+              <div>
+                <div className="font-medium">Free Coffee</div>
+                <div className="text-xs text-gray-500">Issued 2 days ago</div>
+              </div>
+              <button className="btn-primary-sm">Redeem</button>
+            </div>
+            <div className="p-3 rounded border flex justify-between items-center opacity-60">
+              <div>
+                <div className="font-medium line-through">10% Off Next Purchase</div>
+                <div className="text-xs text-gray-500">Redeemed 5 days ago</div>
+              </div>
+              <div className="text-xs text-gray-500">Redeemed</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+5) Cloud Function pattern for adminPublish
+
+Call pattern from front-end uses httpsCallable(functions, 'adminPublish'). Example minimal payload:
+
+const payload = {
+  outletId,
+  templateJson: {
+    templateId,
+    templateConfig: {
+      toggles,
+      blocks,
+      accentColor,
+      name,
+      logoUrl
+    }
+  },
+  tasks: [], // include full task objects if edited
+  content: [] // news/events/ads edits if any
+};
+
+const res = await httpsCallable(functions,'adminPublish')(payload);
+// handle res.data which should include success info
+
+
+Server must:
+
+Validate request.auth.token.admin === true.
+
+Validate outletId exists (optional).
+
+Run batched write: update outlets/{outletId}, write any tasks/content, and write audit.
+
+Return success.
+
+6) Real-time sync behaviour (how it reaches customers within ≤3s)
+
+Customers subscribe to outlets/{outletId} (and to tasks/{outletId}, content/{outletId}) using onSnapshot. When adminPublish function writes the updated outlets/{outletId}, Firestore pushes update to clients.
+
+To ensure ≤3s: Cloud Function writes must be committed quickly; client onSnapshot will receive update in under a second in normal Firestore conditions. For reliability, surface progress in Admin UI: publish starts → function returns success → Firestore updated → Admin sees success toast and LivePreview will reflect server value after write.
+
+For immediate local preview during editing, Designer updates LivePreview from local state instantly; customer pages only reflect after the adminPublish write completes (but that will be near-instant).
+
+7) Accessibility & Keyboard
+
+Buttons are focusable and keyboard actionable.
+
+Drag-and-drop library should expose keyboard reorder (react-beautiful-dnd supports keyboard).
+
+All dynamic announcements (publish success, new modalEvents) use aria-live="polite" to notify screen readers.
+
+Respect prefers-reduced-motion in Framer Motion variants.
+
+8) Tests (Playwright snippets / checklist)
+
+Add E2E tests focused on Designer:
+
+Designer edits + Publish → Customer sees update
+
+Login as admin.
+
+Open Designer for outletId.
+
+Change template to heroGrid.
+
+Add a new Link block titled Promo X.
+
+Click Publish; wait for success.
+
+Open Customer page (or a different browser context logged in as customer).
+
+Assert Promo X appears within 3s.
+
+Reorder blocks → Live preview updated instantly
+
+In Designer, reorder block A to top.
+
+Verify preview position moved immediately.
+
+Toggle off feature → Customer UI removes section
+
+Turn off news toggle.
+
+Publish.
+
+Verify customer no longer sees News section.
+
+Publish error handling
+
+Mock CF failure → ensure publish button shows error, keeps focus, and allows retry.
+
+Playwright can interact with react-beautiful-dnd by simulating dragging or use Up/Down controls for keyboard reorder.
+
+9) Integration & Next Steps (practical)
+
+Add these dependencies: framer-motion, react-beautiful-dnd, uuid.
+
+npm i framer-motion react-beautiful-dnd uuid
+
+
+Ensure adminPublish CF exists and enforces admin auth and writes to outlets/{outletId}.
+
+Wire toast/notification system on your app root (success/error toasts).
+
+Hook LivePreview into real customer components to avoid duplication.
+
+Add Playwright tests under e2e/designer.spec.ts.
+
+Add unit tests for useAsyncButton and publishing flow (mock httpsCallable).
